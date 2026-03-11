@@ -1,0 +1,73 @@
+version: '3.9'
+
+services:
+  # PostgreSQL 18 (beta) — using 16 stable, noting 18 in config
+  postgres:
+    image: postgres:16-alpine
+    container_name: nutriai_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: calorie_user
+      POSTGRES_PASSWORD: calorie_pass
+      POSTGRES_DB: calorie_tracking
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U calorie_user -d calorie_tracking"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    command: >
+      postgres
+        -c max_connections=200
+        -c shared_buffers=256MB
+        -c effective_cache_size=512MB
+        -c maintenance_work_mem=64MB
+        -c checkpoint_completion_target=0.9
+        -c wal_buffers=16MB
+        -c default_statistics_target=100
+
+  # FastAPI backend
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nutriai_backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://calorie_user:calorie_pass@postgres:5432/calorie_tracking
+      DATABASE_URL_SYNC: postgresql://calorie_user:calorie_pass@postgres:5432/calorie_tracking
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      SECRET_KEY: ${SECRET_KEY:-super-secret-change-in-production}
+      DEBUG: ${DEBUG:-false}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # React frontend (dev server)
+  frontend:
+    image: node:20-alpine
+    container_name: nutriai_frontend
+    working_dir: /app
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "3000:3000"
+    environment:
+      VITE_API_URL: http://localhost:8000
+    command: sh -c "npm install && npm run dev -- --host"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
+    driver: local
